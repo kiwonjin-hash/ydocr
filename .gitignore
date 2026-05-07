@@ -1,0 +1,46 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+
+# 런타임 데이터 (처리 중 생성)
+runtime/
+database/
+output/
+logs/
+cache/
+
+# 이미지 (용량 큼 + 개인정보)
+images/
+airtable/
+input/
+"OCR test image"/
+OCR test image/
+
+# 환경설정
+.env
+
+# Claude Code 진행 로그 (로컬 전용)
+CLAUDE_PROGRESS.txt
+
+# macOS
+.DS_Store
+*.DS_Store
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 결과물
+*.xlsx
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

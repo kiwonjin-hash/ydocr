@@ -1,0 +1,50 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd /Users/design/OCR && source .venv/bin/activate 2>/dev/null; python run.py stats 2>/dev/null | sed 's/^/  /' || echo '  (DB 없음 — 첫 실행)'; echo ''",
+            "statusMessage": "파이프라인 상태 확인 중..."
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd /Users/design/OCR && FILE=CLAUDE_PROGRESS.txt; DATE=$(date '+%Y-%m-%d %H:%M:%S'); printf '\\n## 세션 종료: %s\\n' \"$DATE\" >> \"$FILE\"; source .venv/bin/activate 2>/dev/null && python run.py stats 2>/dev/null | sed 's/^/  /' >> \"$FILE\" || true; printf '\\n### 인수인계\\n- 다음 단계:\\n- 주의사항:\\n\\n---\\n' >> \"$FILE\"; echo \"{\\\"systemMessage\\\": \\\"CLAUDE_PROGRESS.txt 업데이트됨\\\"}\"",
+            "statusMessage": "인수인계 리포트 저장 중..."
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cmd=$(echo \"$CLAUDE_TOOL_INPUT\" | python3 -c \"import sys,json; d=json.load(sys.stdin); print(d.get('command',''))\" 2>/dev/null || echo ''); if echo \"$cmd\" | grep -q 'python run.py batch' && ! echo \"$cmd\" | grep -q 'doctor\\|--limit\\|test'; then echo '{\"decision\": \"block\", \"reason\": \"CLAUDE.md Required Checks: doctor → single → 10장 → batch 순서를 지키세요.\"}'; fi",
+            "statusMessage": "CLAUDE.md 체크리스트 검증 중..."
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "output=$(echo \"$CLAUDE_TOOL_OUTPUT\" | head -5 2>/dev/null || echo ''); if echo \"$output\" | grep -q '배치 완료\\|처리 완료'; then cd /Users/design/OCR && FILE=CLAUDE_PROGRESS.txt; DATE=$(date '+%Y-%m-%d %H:%M:%S'); printf '[%s] 배치 실행 완료\\n' \"$DATE\" >> \"$FILE\"; source .venv/bin/activate 2>/dev/null && python run.py stats 2>/dev/null | sed 's/^/  /' >> \"$FILE\" || true; fi",
+            "statusMessage": "배치 결과 기록 중..."
+          }
+        ]
+      }
+    ]
+  }
+}
