@@ -44,13 +44,18 @@ _ORDER_RE = re.compile(
     r"|(?<!\d)(202[0-9]{11,12})(?!\d)"
 )
 
-# 이름: 마스킹(이*숙) > CSV 포맷 > 받/분 컨텍스트 > 레이블
-_NAME_RE = re.compile(
-    r"([가-힣]{1,2}\*[가-힣]{1,2})"                            # 이*숙, 김*정 (마스킹)
-    r"|[\"]\d{10,15}[\"]\n([가-힣]{2,4})\n"                    # CSV: "주문번호"\n이름\n (= 제거 후)
-    r"|받\s*\n\s*([가-힣]{2,4})\s*\n"                          # 받\n이인숙\n
-    r"|(?:수령인|수취인|받는\s*분)[\s:]*([가-힣]{2,5})"          # 레이블 뒤
+# 이름 추출 — 우선순위: 실명 > 마스킹 > 레이블
+# (별도 함수 _extract_name 으로 처리, 아래 정의)
+# 줄 시작 앵커 사용해 회사명 오탐 방지
+_NAME_REPEATED_RE   = re.compile(r"(?<![가-힣])([가-힣]{2,4})\n\1\n")  # 이인숙\n이인숙\n (backreference, 앞에 한글 없어야 함)
+_NAME_PRE_TRACK_RE  = re.compile(r"(?:^|\n)([가-힣]{2,4})\n운\S{0,4}번호", re.MULTILINE)  # 이름\n운송장번호
+_NAME_CSV_RE        = re.compile(r'[\"]\d{10,15}[\"]\n([가-힣]{2,4})\n')     # CSV "주문번호"\n이름\n
+_NAME_AFTER_PHONE_RE = re.compile(                                            # 010-XXXX-XXXX\n010-XXXX-XXXX\n이름\n
+    r"\d{3}-\d{3,4}-\d{4}\n\d{3}-\d{3,4}-\d{4}\n([가-힣]{2,4})\n"
 )
+_NAME_RECV_RE       = re.compile(r"받\s*\n\s*([가-힣]{2,4})\s*\n")           # 받\n이름\n
+_NAME_LABEL_RE      = re.compile(r"(?:수령인|수취인|받는\s*분)[\s:]*([가-힣]{2,5})")
+_NAME_MASKED_RE     = re.compile(r"([가-힣]{1,2}\*[가-힣]{1,2})")            # 이*숙 (fallback)
 
 # 우편번호: OCR 줄바꿈 허용, 하이픈 뒤 숫자 제외
 _ZIP_LABELED_RE = re.compile(r"우[\s\n]*편[\s\n]*번[\s\n]*호[\s:]*(\d{5})")
@@ -113,8 +118,8 @@ class ParsedRecord:
 _SCHEMA = DataFrameSchema(
     {
         "name": Column(str, nullable=True, checks=[
-            # 마스킹(이*숙) 또는 일반 한글 이름 허용
-            Check(lambda s: s.isna() | s.str.match(r"^[가-힣]{1,2}\*[가-힣]{1,2}$|^[가-힣]{2,5}$"),
+            # 실명(2~5자 한글) 또는 마스킹(이*숙) 모두 허용
+            Check(lambda s: s.isna() | s.str.match(r"^[가-힣]{2,5}$|^[가-힣]{1,2}\*[가-힣]{1,2}$"),
                   element_wise=False, error="이름 형식 오류"),
         ]),
         "tracking": Column(str, nullable=True, checks=[
@@ -175,6 +180,54 @@ def _first_group(m) -> Optional[str]:
     return None
 
 
+def _extract_name(text: str) -> Optional[str]:
+    """
+    이름 추출 우선순위:
+    1. 실명 반복 (이인숙\n이인숙\n) — 배송정보 섹션에서 수령인 이름
+    2. 운송장번호 직전 이름
+    3. CSV 포맷 ("주문번호"\n이름\n)
+    4. 받/분 컨텍스트 실명
+    5. 레이블 (수령인: 이름)
+    6. 마스킹 이름 (이*숙) — 최후 fallback
+    """
+    # 1. 같은 이름 두 번 반복 (backreference \1 로 직접 처리)
+    m = _NAME_REPEATED_RE.search(text)
+    if m:
+        return m.group(1)
+
+    # 2. 운송장번호 직전 줄 (줄 시작 앵커로 회사명 오탐 방지)
+    m = _NAME_PRE_TRACK_RE.search(text)
+    if m:
+        return m.group(1)
+
+    # 3. CSV 포맷
+    m = _NAME_CSV_RE.search(text)
+    if m:
+        return m.group(1)
+
+    # 4. 동일 전화번호 두 번 반복 뒤 이름 (수령인 섹션 패턴)
+    m = _NAME_AFTER_PHONE_RE.search(text)
+    if m:
+        return m.group(1)
+
+    # 5. 받 컨텍스트
+    m = _NAME_RECV_RE.search(text)
+    if m:
+        return m.group(1)
+
+    # 6. 수령인 레이블
+    m = _NAME_LABEL_RE.search(text)
+    if m:
+        return m.group(1)
+
+    # 6. 마스킹 (이*숙) fallback
+    m = _NAME_MASKED_RE.search(text)
+    if m:
+        return m.group(1)
+
+    return None
+
+
 def _best_address(matches: list) -> Optional[str]:
     """주소 후보 중 가장 긴 것 선택 (배송정보 섹션이 더 완전함)."""
     candidates = [g for m in matches for g in m.groups() if g]
@@ -210,8 +263,8 @@ def extract(
     # 주문번호
     order = _first_group(_ORDER_RE.search(text))
 
-    # 이름: 마스킹(이*숙) > 받/분 컨텍스트 > 레이블
-    name = _first_group(_NAME_RE.search(text))
+    # 이름: 실명 우선, 마스킹은 fallback
+    name = _extract_name(text)
 
     # 우편번호: 레이블(우편번호: 줄바꿈 포함) 우선, 없으면 독립 5자리
     labeled = _ZIP_LABELED_RE.search(text)
