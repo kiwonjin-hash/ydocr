@@ -18,40 +18,57 @@ from modules.logger import get_logger
 
 log = get_logger(__name__)
 
-# ── Regex patterns ─────────────────────────────────────────────────────────────
 
+# ── OCR text cleaning ──────────────────────────────────────────────────────────
+
+def _clean(text: str) -> str:
+    """Fix common OCR artifacts before pattern matching."""
+    text = re.sub(r"(?<=\d)'(?=\d)", "", text)   # 20260'129 → 202601029
+    text = re.sub(r"(?<=\d)/(?=\d)", "7", text)  # 2026/4094 → 202674094
+    text = re.sub(r"=(?=\")", "", text)           # ="2026..." → "2026..."
+    return text
+
+
+# ── Regex patterns (tuned for real 우체국 label OCR output) ────────────────────
+
+# 우체국 운송장: 60975-XXXX-XXXX (하이픈 포함) 또는 13자리 연속숫자
 _TRACKING_RE = re.compile(
-    r"(?:운송장|송장|접수번호)[\s:번호]*([0-9]{10,13})"
-    r"|(?<!\d)([0-9]{13})(?!\d)"
-)
-_ORDER_RE = re.compile(
-    r"(?:주문번호|주문\s*No\.?|ORDER\s*NO\.?)[\s:]*([A-Z0-9\-]{5,25})"
-    r"|(?<!\d)(202[0-9]{9,11})(?!\d)"
-)
-_NAME_RE = re.compile(
-    r"(?:받는\s*분|수령인|수취인|성명|이름)[\s:]+([가-힣]{2,5})"
-)
-_ZIP_RE = re.compile(r"(?<!\d)(\d{5})(?!\d)")
-_ADDR_RE = re.compile(
-    r"(?:주소|배송지|받는\s*주소)[\s:]+(.{10,80})"
-    r"|([가-힣]+(특별시|광역시|도|특별자치도|특별자치시)\s+[가-힣]+[시군구].{5,60})"
+    r"(?:운\S{0,4}번호[\s:]*)?(\d{5}-\d{4}-\d{4})"   # 60975-2851-3671
+    r"|(?:운\S{0,4}번호[\s:]*)(6\d{12})"               # 레이블 뒤 13자리
+    r"|(?<!\d)(60\d{11})(?!\d)"                        # 60으로 시작 13자리
 )
 
-_PRODUCT_PATTERNS = [
-    r"실버\s*이글\s*[\d.]+\s*(?:oz|OZ)",
-    r"아메리칸\s*이글\s*[\d.]+\s*(?:oz|OZ)",
-    r"메이플\s*[\d.]+\s*(?:oz|OZ)",
-    r"필하모닉\s*[\d.]+\s*(?:oz|OZ)",
-    r"크루거\s*랜드\s*[\d.]+\s*(?:oz|OZ)",
-    r"소버린\s*[\d.]+\s*(?:oz|OZ)",
-    r"판다\s*[\d.]+\s*(?:oz|OZ)",
-    r"골드\s*바\s*[\d.]+\s*g",
-    r"금\s*[\d.]+\s*g",
-    r"은\s*[\d.]+\s*g",
-    r"[\d.]+\s*oz\s*(?:금|은|실버|골드|silver|gold)",
-    r"[\d.]+\s*g\s*(?:금|은|실버|골드)",
-]
-_PRODUCT_RE = re.compile("|".join(_PRODUCT_PATTERNS), re.IGNORECASE)
+# 주문번호: 2026으로 시작 15자리 (여의도금거래소 고유 포맷)
+_ORDER_RE = re.compile(
+    r"(?:주문번호|주문\s*No\.?)[\s\n:]*(\d{12,15})"
+    r"|(?<!\d)(202[0-9]{11,12})(?!\d)"
+)
+
+# 이름: 마스킹(이*숙) > CSV 포맷 > 받/분 컨텍스트 > 레이블
+_NAME_RE = re.compile(
+    r"([가-힣]{1,2}\*[가-힣]{1,2})"                            # 이*숙, 김*정 (마스킹)
+    r"|[\"]\d{10,15}[\"]\n([가-힣]{2,4})\n"                    # CSV: "주문번호"\n이름\n (= 제거 후)
+    r"|받\s*\n\s*([가-힣]{2,4})\s*\n"                          # 받\n이인숙\n
+    r"|(?:수령인|수취인|받는\s*분)[\s:]*([가-힣]{2,5})"          # 레이블 뒤
+)
+
+# 우편번호: OCR 줄바꿈 허용, 하이픈 뒤 숫자 제외
+_ZIP_LABELED_RE = re.compile(r"우[\s\n]*편[\s\n]*번[\s\n]*호[\s:]*(\d{5})")
+_ZIP_BARE_RE    = re.compile(r"(?<!\d)(\d{5})(?![\d\-])")
+
+# 주소: 광역시/도 약칭으로 시작하는 한 줄
+_SIDO = "서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주"
+_ADDR_RE = re.compile(
+    rf"((?:{_SIDO})\s*[^\n]{{10,80}})"
+)
+
+# 상품명: 중량(g) + 은화/금화 (BU/999 같은 줄 불필요)
+_PRODUCT_RE = re.compile(
+    r"([\d.]+g\s*(?:은화|금화|은바|금바|직사각형\s*은화)[^\n]{0,60})"
+    r"|((?:실버\s*이글|메이플\s*리프|쿠카부라|필하모닉|크루거\s*랜드|소버린|판다)[^\n]{0,30})",
+    re.IGNORECASE,
+)
+
 
 # ── ParsedRecord ───────────────────────────────────────────────────────────────
 
@@ -96,11 +113,13 @@ class ParsedRecord:
 _SCHEMA = DataFrameSchema(
     {
         "name": Column(str, nullable=True, checks=[
-            Check(lambda s: s.isna() | s.str.match(r"^[가-힣]{2,5}$"),
+            # 마스킹(이*숙) 또는 일반 한글 이름 허용
+            Check(lambda s: s.isna() | s.str.match(r"^[가-힣]{1,2}\*[가-힣]{1,2}$|^[가-힣]{2,5}$"),
                   element_wise=False, error="이름 형식 오류"),
         ]),
         "tracking": Column(str, nullable=True, checks=[
-            Check(lambda s: s.isna() | s.str.match(r"^\d{10,13}$"),
+            # 하이픈 포함(60975-2851-3671) 또는 연속숫자 허용
+            Check(lambda s: s.isna() | s.str.match(r"^\d{5}-\d{4}-\d{4}$|^\d{10,13}$"),
                   element_wise=False, error="운송장 형식 오류"),
         ]),
         "ocr_confidence": Column(float, checks=[
@@ -114,7 +133,6 @@ _SCHEMA = DataFrameSchema(
 
 
 def _validate(record: ParsedRecord) -> list[str]:
-    """Run Pandera validation. Returns list of error messages."""
     df = pd.DataFrame([{
         "name": record.name,
         "tracking": record.tracking,
@@ -157,9 +175,18 @@ def _first_group(m) -> Optional[str]:
     return None
 
 
+def _best_address(matches: list) -> Optional[str]:
+    """주소 후보 중 가장 긴 것 선택 (배송정보 섹션이 더 완전함)."""
+    candidates = [g for m in matches for g in m.groups() if g]
+    if not candidates:
+        return None
+    best = max(candidates, key=len)
+    return best[:80] if len(best) > 80 else best
+
+
 def _looks_broken(addr: str) -> bool:
     ko_digit = sum(1 for c in addr if "가" <= c <= "힣" or c.isdigit())
-    return ko_digit < len(addr) * 0.4
+    return ko_digit < len(addr) * 0.3
 
 
 # ── Main extractor ─────────────────────────────────────────────────────────────
@@ -175,36 +202,50 @@ def extract(
     if cached:
         return cached
 
-    tracking    = _first_group(_TRACKING_RE.search(full_text))
-    order       = _first_group(_ORDER_RE.search(full_text))
-    name        = _first_group(_NAME_RE.search(full_text))
-    zip_match   = _ZIP_RE.search(full_text)
-    zip_code    = zip_match.group(1) if zip_match else None
-    addr_match  = _ADDR_RE.search(full_text)
-    address     = _first_group(addr_match) if addr_match else None
-    if address and len(address) > 80:
-        address = address[:80]
-    prod_match  = _PRODUCT_RE.search(full_text)
-    product     = prod_match.group(0).strip() if prod_match else None
+    text = _clean(full_text)
 
-    # ── Review queue triggers ────────────────────────────────────────────────
+    # 운송장: 하이픈 포함 형식 우선
+    tracking = _first_group(_TRACKING_RE.search(text))
+
+    # 주문번호
+    order = _first_group(_ORDER_RE.search(text))
+
+    # 이름: 마스킹(이*숙) > 받/분 컨텍스트 > 레이블
+    name = _first_group(_NAME_RE.search(text))
+
+    # 우편번호: 레이블(우편번호: 줄바꿈 포함) 우선, 없으면 독립 5자리
+    labeled = _ZIP_LABELED_RE.search(text)
+    zip_code = labeled.group(1) if labeled else None
+    if not zip_code:
+        bare = _ZIP_BARE_RE.search(text)
+        zip_code = bare.group(1) if bare else None
+
+    # 주소: 모든 매칭 중 가장 긴 것 (배송정보 섹션의 주소가 더 완전)
+    addr_matches = list(_ADDR_RE.finditer(text))
+    address = _best_address(addr_matches)
+
+    # 상품명
+    prod_match = _PRODUCT_RE.search(text)
+    product = prod_match.group(0).strip() if prod_match else None
+
+    # ── Review queue 트리거 (핵심 필드만: 이름 + 운송장) ─────────────────────
     reasons: list[str] = []
     if not name:
         reasons.append("이름 미추출")
     if not tracking:
         reasons.append("운송장 미추출")
+    if not address:
+        reasons.append("주소 미추출")
     if not order:
         reasons.append("주문번호 미추출")
     if not product:
         reasons.append("상품명 미추출")
-    if not address:
-        reasons.append("주소 미추출")
     if ocr_confidence < OCR_CONF_LOW:
         reasons.append(f"OCR신뢰도낮음({ocr_confidence:.2f})")
     if address and _looks_broken(address):
         reasons.append("주소깨짐의심")
 
-    # Pandera validation
+    # Pandera 검증
     record_tmp = ParsedRecord(
         md5=md5, image_path=image_path,
         name=name, tracking=tracking, order_number=order,
@@ -214,8 +255,11 @@ def extract(
     schema_errors = _validate(record_tmp)
     reasons.extend(schema_errors)
 
-    needs_claude = bool(reasons)
-    val_status   = "review_queue" if reasons else "ok"
+    # 핵심 필드(이름, 운송장) 중 하나라도 있으면 review_queue 제외
+    # 둘 다 없을 때만 → review_queue
+    critical_missing = (not name) and (not tracking)
+    needs_claude = critical_missing or bool([r for r in reasons if "OCR신뢰도" in r or "깨짐" in r])
+    val_status = "review_queue" if needs_claude else "ok"
 
     record = ParsedRecord(
         md5=md5,
@@ -236,7 +280,6 @@ def extract(
 
     save_parsed(record)
 
-    # ── Copy to review_queue folder ──────────────────────────────────────────
     if needs_claude:
         dest = REVIEW_DIR / Path(image_path).name
         if not dest.exists():
