@@ -30,11 +30,11 @@ _BOLD_WHITE  = Font(bold=True, color="FFFFFF")
 # ── Headers ────────────────────────────────────────────────────────────────────
 _HEADERS = [
     "처리일시", "파일명", "폴더",
-    "이름", "운송장번호", "주문번호", "상품명", "주소", "우편번호",
+    "이름", "운송장번호", "주문번호", "상품명", "수량", "주소", "우편번호",
     "OCR신뢰도", "OCR엔진",
     "검증상태", "검증이유",
     "중복여부", "중복등급", "중복설명",
-    "Claude판단", "Claude신뢰도", "Claude노트",
+    "Claude판단", "Claude노트",
     "MD5",
 ]
 
@@ -130,6 +130,7 @@ def _flush_locked() -> None:
             row_dict.get("tracking", ""),
             row_dict.get("order_number", ""),
             row_dict.get("product", ""),
+            row_dict.get("quantity", ""),
             row_dict.get("address", ""),
             row_dict.get("zip_code", ""),
             row_dict.get("ocr_confidence", 0.0),
@@ -140,7 +141,6 @@ def _flush_locked() -> None:
             row_dict.get("star", ""),
             row_dict.get("dedup_desc", ""),
             "Y" if row_dict.get("claude_applied") else "N",
-            row_dict.get("claude_confidence", ""),
             row_dict.get("claude_note", ""),
             row_dict.get("md5", ""),
         ]
@@ -164,7 +164,7 @@ def _update_progress_locked(stats: dict) -> None:
     wb.save(XLSX_PATH)
 
 
-def build_row_dict(record, dedup, claude_confidence="", claude_note="", claude_applied=False) -> dict:
+def build_row_dict(record, dedup, claude_note="", claude_applied=False) -> dict:
     """Helper to build the row dict from pipeline objects."""
     image_path = Path(record.image_path)
     return {
@@ -175,6 +175,7 @@ def build_row_dict(record, dedup, claude_confidence="", claude_note="", claude_a
         "tracking":          record.tracking or "",
         "order_number":      record.order_number or "",
         "product":           record.product or "",
+        "quantity":          record.quantity if hasattr(record, "quantity") else "",
         "address":           record.address or "",
         "zip_code":          record.zip_code or "",
         "ocr_confidence":    round(record.ocr_confidence, 3),
@@ -185,7 +186,6 @@ def build_row_dict(record, dedup, claude_confidence="", claude_note="", claude_a
         "star":              dedup.star or "",
         "dedup_desc":        dedup.description,
         "claude_applied":    claude_applied,
-        "claude_confidence": claude_confidence,
         "claude_note":       claude_note,
         "md5":               record.md5,
     }

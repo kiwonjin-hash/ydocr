@@ -158,12 +158,16 @@ def task_queue_review(
     # 이미 Claude Code가 판단한 결과가 있으면 바로 적용
     existing = load_review_result(md5)
     if existing:
-        log.info("review 결과 적용", md5=md5[:8])
+        log.info("review 결과 적용", md5=md5[:8], vision=existing.get("vision_applied", False))
         return {
             "applied": True,
             "note": existing.get("note", ""),
             "corrected_fields": existing.get("fields", {}),
+            "quantity": existing.get("quantity", ""),
+            "tube_count": existing.get("tube_count", ""),
+            "coins_per_tube": existing.get("coins_per_tube", ""),
             "dedup_override": existing.get("is_real_duplicate"),
+            "vision_applied": existing.get("vision_applied", False),
         }
 
     # 없으면 큐에 저장하고 패스
@@ -221,12 +225,18 @@ def task_xlsx(md5: str, image_path: str, extract_result: dict,
         matched_md5=dedup_result.get("matched_md5"),
     )
 
+    # 비전 판단 수량 정보 노트에 포함
+    note = review_result.get("note", "")
+    if review_result.get("tube_count"):
+        note += f" | 튜브{review_result['tube_count']}개×{review_result.get('coins_per_tube','')}={review_result.get('quantity','')}개"
+
     row = build_row_dict(
         record, dedup,
-        claude_confidence="",
-        claude_note=review_result.get("note", ""),
+        claude_note=note,
         claude_applied=review_result.get("applied", False),
     )
+    # 수량 직접 추가
+    row["quantity"] = review_result.get("quantity", "")
     buffer_record(row)
     db.update(md5, xlsx_written=1, status=Status.XLSX_WRITTEN)
 
