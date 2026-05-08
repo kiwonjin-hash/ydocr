@@ -71,9 +71,10 @@ ls /Users/design/OCR/runtime/review_queue/*.json | grep -v "_result.json"
 ## 완료 후
 
 ```bash
-cd /Users/design/OCR && source .venv/bin/activate && python run.py resume
+cd /Users/design/OCR && source .venv/bin/activate && python run.py apply-reviews
 ```
 
-resume을 실행하면 result.json이 있는 항목은 자동으로 XLSX에 반영된다.
+`apply-reviews`를 실행하면 `_result.json`이 있는 항목의 XLSX 행을 즉시 수정한다.
+(`resume`도 동일하게 apply-reviews를 내부적으로 호출함)
 
 처리한 항목 수와 제품 분포를 요약 보고한다.

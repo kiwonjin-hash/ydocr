@@ -136,6 +136,79 @@ def cmd_resume(args):
                 print(f"  {p.name}: 실패 — {e}")
         else:
             print(f"  {p.name}: 파일 없음 — 건너뜀")
+    # Also apply any pending review results
+    cmd_apply_reviews(args)
+
+
+def cmd_apply_reviews(_args):
+    """Apply _result.json files to already-written XLSX rows (in-place update)."""
+    import sqlite3
+    import openpyxl as xl
+    from config import RUNTIME_DIR, XLSX_PATH, DB_PATH
+
+    REVIEW_DIR = RUNTIME_DIR / "review_queue"
+    HEADERS = [
+        "처리일시", "파일명", "폴더",
+        "이름", "운송장번호", "주문번호", "상품명", "수량", "주소", "우편번호",
+        "OCR신뢰도", "OCR엔진",
+        "검증상태", "검증이유",
+        "중복여부", "중복등급", "중복설명",
+        "Claude판단", "Claude노트",
+        "MD5",
+    ]
+    COL = {h: i + 1 for i, h in enumerate(HEADERS)}
+
+    # Find result.json files
+    result_files = {
+        f.stem.replace("_result", ""): f
+        for f in REVIEW_DIR.glob("*_result.json")
+    }
+    if not result_files:
+        print("  적용할 review 결과 없음")
+        return
+
+    if not XLSX_PATH.exists():
+        print("  XLSX 파일 없음 — batch 먼저 실행")
+        return
+
+    wb = xl.load_workbook(XLSX_PATH)
+    ws = wb["배송현황"]
+
+    updated = 0
+    for row in ws.iter_rows(min_row=2):
+        md5 = str(row[COL["MD5"] - 1].value or "").strip()
+        if md5 not in result_files:
+            continue
+        res = __import__("json").loads(result_files[md5].read_text("utf-8"))
+        fields = res.get("fields", {})
+        qty = res.get("quantity", "")
+        note = res.get("note", "")
+        if res.get("tube_count"):
+            note += f" | 튜브{res['tube_count']}개×{res.get('coins_per_tube','')}={qty}개"
+
+        if fields.get("name"):
+            row[COL["이름"] - 1].value = fields["name"]
+        if fields.get("tracking"):
+            row[COL["운송장번호"] - 1].value = fields["tracking"]
+        if fields.get("product"):
+            row[COL["상품명"] - 1].value = fields["product"]
+        if qty != "":
+            row[COL["수량"] - 1].value = qty
+        if fields.get("address"):
+            row[COL["주소"] - 1].value = fields["address"]
+        row[COL["Claude판단"] - 1].value = "Y"
+        row[COL["Claude노트"] - 1].value = note
+        updated += 1
+
+    wb.save(XLSX_PATH)
+
+    # Update DB validation_status for applied items
+    with sqlite3.connect(DB_PATH) as con:
+        for md5 in result_files:
+            con.execute(
+                "UPDATE jobs SET validation_status='review_applied' WHERE md5=?", (md5,)
+            )
+    print(f"  review 결과 적용: {updated}개 행 수정됨")
 
 
 def cmd_stats(_args):
@@ -217,21 +290,23 @@ def main():
     p_single = sub.add_parser("single", help="이미지 1개 처리")
     p_single.add_argument("path", help="이미지 파일 경로")
 
-    sub.add_parser("resume", help="미완료 건 이어서 처리")
-    sub.add_parser("stats",  help="DB + 캐시 통계")
-    sub.add_parser("review", help="review_queue 목록")
+    sub.add_parser("resume",        help="미완료 건 이어서 처리 + review 결과 XLSX 반영")
+    sub.add_parser("apply-reviews", help="_result.json → XLSX 반영 (이미 done인 건)")
+    sub.add_parser("stats",         help="DB + 캐시 통계")
+    sub.add_parser("review",        help="review_queue 목록")
 
     args = parser.parse_args()
     configure_logging(args.verbose)
 
     dispatch = {
-        "doctor": cmd_doctor,
-        "batch":  cmd_batch,
-        "watch":  cmd_watch,
-        "single": cmd_single,
-        "resume": cmd_resume,
-        "stats":  cmd_stats,
-        "review": cmd_review,
+        "doctor":        cmd_doctor,
+        "batch":         cmd_batch,
+        "watch":         cmd_watch,
+        "single":        cmd_single,
+        "resume":        cmd_resume,
+        "apply-reviews": cmd_apply_reviews,
+        "stats":         cmd_stats,
+        "review":        cmd_review,
     }
 
     if args.command not in dispatch:
