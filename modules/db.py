@@ -85,8 +85,12 @@ CREATE INDEX IF NOT EXISTS idx_md5    ON jobs(md5);
 @contextmanager
 def _conn():
     with _lock:
-        con = sqlite3.connect(DB_PATH, check_same_thread=False)
+        con = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=10)
         con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode=WAL")       # 읽기/쓰기 병렬 허용
+        con.execute("PRAGMA synchronous=NORMAL")     # 안전 + 빠름
+        con.execute("PRAGMA busy_timeout=5000")      # 락 대기 5초 (즉시 에러 방지)
+        con.execute("PRAGMA cache_size=-8000")       # 8MB 캐시
         try:
             yield con
             con.commit()

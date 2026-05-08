@@ -5,6 +5,8 @@ Excel writer.
 - 중복 ★★ = 빨강, ★ = 주황
 - Thread-safe
 """
+import os
+import tempfile
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -62,7 +64,7 @@ def _ensure_workbook() -> openpyxl.Workbook:
         cell.alignment = Alignment(horizontal="center")
         ws_data.column_dimensions[get_column_letter(i)].width = 15
 
-    wb.save(XLSX_PATH)
+    _atomic_save(wb)
     return wb
 
 
@@ -117,6 +119,17 @@ def flush_all(stats: Optional[dict] = None) -> None:
             _update_progress_locked(stats)
 
 
+def _atomic_save(wb: openpyxl.Workbook) -> None:
+    """임시 파일에 저장 후 원자적으로 교체 — 중간 실패 시 파일 손상 방지."""
+    tmp = Path(tempfile.mktemp(dir=XLSX_PATH.parent, suffix=".tmp.xlsx"))
+    try:
+        wb.save(tmp)
+        os.replace(tmp, XLSX_PATH)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _flush_locked() -> None:
     wb = _ensure_workbook()
     ws = wb["배송현황"]
@@ -154,14 +167,14 @@ def _flush_locked() -> None:
                 cell.fill = _ORANGE_FILL
 
     _pending.clear()
-    wb.save(XLSX_PATH)
+    _atomic_save(wb)
     log.debug("XLSX flush 완료", rows=ws.max_row - 1)
 
 
 def _update_progress_locked(stats: dict) -> None:
     wb = _ensure_workbook()
     update_progress_sheet(wb, stats)
-    wb.save(XLSX_PATH)
+    _atomic_save(wb)
 
 
 def build_row_dict(record, dedup, claude_note="", claude_applied=False) -> dict:
